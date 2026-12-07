@@ -1,13 +1,21 @@
 import type { OAuthProvider } from "@mailclient/shared";
+import { googleClientStore, type StoredClient } from "./client-store.js";
 
 // Per-provider OAuth configuration.
 //
-// Client IDs are read from environment variables. The user must register one
-// OAuth client per provider (one-time, ~15 min) and set the env var. Until
-// then, that provider's "Sign in" button is hidden in the UI.
+// Google: each user supplies their own Google Cloud "Desktop app" client in
+//   the setup wizard (stored in the vault). GOOGLE_OAUTH_CLIENT_ID/SECRET env
+//   vars still work as a developer override.
+// Microsoft: the app ships one public client (PKCE, no secret) via
+//   MICROSOFT_OAUTH_CLIENT_ID — baked into release builds from
+//   electron/credentials.ts.
 //
-// We use the OAuth 2.0 PKCE flow for installed apps, so no client secret is
-// required (or stored) on this side.
+// Client IDs are resolved per request rather than snapshotted at module load,
+// so a client pasted in the UI takes effect immediately.
+
+export interface ResolvedClient extends StoredClient {
+  source: "user" | "builtin";
+}
 
 export interface ProviderConfig {
   provider: OAuthProvider;
@@ -17,14 +25,11 @@ export interface ProviderConfig {
   // Scopes that grant IMAP/SMTP via XOAUTH2 plus a way to read the user's
   // email address.
   scopes: string[];
-  clientId: string | undefined;
-  // Some providers (notably Google for "Desktop app" clients) require the
-  // client_secret in the token exchange POST even when we use PKCE. Google's
-  // own docs note this secret isn't actually secret for installed apps —
-  // it's expected to ship with the distributed binary. Optional: providers
-  // that support pure public-client flows (Microsoft with "Allow public
-  // client flows" enabled) leave this undefined.
-  clientSecret?: string | undefined;
+  // The scope without which the account is useless. Google's granular
+  // consent screen lets the user untick it, so we check the grant.
+  requiredScope: string;
+  // Provider-specific extras for the /authorize request.
+  authorizeParams: Record<string, string>;
   // Default IMAP/SMTP host config that we know works for this provider.
   imapHost: string;
   imapPort: number;
@@ -32,6 +37,8 @@ export interface ProviderConfig {
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
+  // The OAuth client to use for a new sign-in. Null = not set up.
+  resolveClient: () => ResolvedClient | null;
   // Pulls the user's email from the token response. Some providers ship it in
   // the id_token, others require a separate userinfo call.
   resolveEmail: (tokens: TokenResponse, fetchImpl: typeof fetch) => Promise<string>;
@@ -69,14 +76,25 @@ const PROVIDERS: Record<OAuthProvider, ProviderConfig> = {
       "openid",
       "email",
     ],
-    clientId: process.env.GOOGLE_OAUTH_CLIENT_ID,
-    clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET,
+    requiredScope: "https://mail.google.com/",
+    // Google only returns a refresh_token on first consent unless asked
+    // again; offline + consent guarantees one every time.
+    authorizeParams: { access_type: "offline", prompt: "consent" },
     imapHost: "imap.gmail.com",
     imapPort: 993,
     imapSecure: true,
     smtpHost: "smtp.gmail.com",
     smtpPort: 465,
     smtpSecure: true,
+    resolveClient() {
+      const user = googleClientStore.get();
+      if (user?.clientId && user.clientSecret) return { ...user, source: "user" };
+      const envId = process.env.GOOGLE_OAUTH_CLIENT_ID;
+      if (envId) {
+        return { clientId: envId, clientSecret: process.env.GOOGLE_OAUTH_CLIENT_SECRET ?? null, source: "builtin" };
+      }
+      return null;
+    },
     async resolveEmail(tokens) {
       const claims = tokens.id_token ? decodeJwtPayload(tokens.id_token) : null;
       if (claims?.email) return String(claims.email);
@@ -96,14 +114,22 @@ const PROVIDERS: Record<OAuthProvider, ProviderConfig> = {
       "openid",
       "email",
     ],
-    clientId: process.env.MICROSOFT_OAUTH_CLIENT_ID,
-    clientSecret: process.env.MICROSOFT_OAUTH_CLIENT_SECRET,
+    requiredScope: "IMAP.AccessAsUser.All",
+    // offline_access (in scopes) is what yields the refresh token.
+    // select_account lets people with several Microsoft accounts pick.
+    authorizeParams: { prompt: "select_account" },
     imapHost: "outlook.office365.com",
     imapPort: 993,
     imapSecure: true,
     smtpHost: "smtp.office365.com",
     smtpPort: 587,
     smtpSecure: false, // STARTTLS
+    resolveClient() {
+      // Public client: PKCE only, never a secret (Entra rejects one with
+      // AADSTS700025 when "Allow public client flows" is on).
+      const id = process.env.MICROSOFT_OAUTH_CLIENT_ID;
+      return id ? { clientId: id, clientSecret: null, source: "builtin" } : null;
+    },
     async resolveEmail(tokens, fetchImpl) {
       const claims = tokens.id_token ? decodeJwtPayload(tokens.id_token) : null;
       if (claims?.email) return String(claims.email);

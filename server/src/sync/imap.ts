@@ -36,6 +36,26 @@ export function createImap(config: ImapConfig) {
   });
 }
 
+// Log in and straight back out — used to check credentials before an account
+// is saved, so a wrong app password is reported in the setup form instead of
+// as a sync error later.
+export async function verifyImapLogin(config: ImapConfig, timeoutMs = 20_000): Promise<void> {
+  const client = createImap(config);
+  client.on("error", () => { /* surfaced via connect() rejection */ });
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      client.connect(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error("ETIMEDOUT: no answer from the mail server")), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    try { await client.logout(); } catch { client.close(); }
+  }
+}
+
 export type FolderInfo = {
   path: string;
   name: string;

@@ -16,6 +16,8 @@ import { mutations } from "../sync/mutations.js";
 import { sendMessage } from "../sync/send.js";
 import { outbox } from "../sync/outbox.js";
 import { registerOAuthRoutes } from "./oauth-routes.js";
+import { verifyImapLogin } from "../sync/imap.js";
+import { describeSyncError } from "../sync/account-sync.js";
 
 export async function registerRoutes(app: FastifyInstance) {
   app.get("/api/health", async () => ({ ok: true }));
@@ -67,6 +69,21 @@ export async function registerRoutes(app: FastifyInstance) {
     if (!body?.email || !body?.password || !body?.imapHost || !body?.smtpHost) {
       return reply.code(400).send({ error: "email, password, imapHost, smtpHost required" });
     }
+    if (accountsRepo.findByEmail(body.email)) {
+      return reply.code(409).send({ error: `${body.email} is already added. Open its settings to change the password.` });
+    }
+    // Check the credentials before saving so the setup form can show a
+    // useful error instead of a broken account appearing in the sidebar.
+    try {
+      await verifyImapLogin({
+        host: body.imapHost, port: Number(body.imapPort), secure: !!body.imapSecure,
+        user: body.email, password: body.password,
+      });
+    } catch (err: any) {
+      return reply.code(400).send({
+        error: describeSyncError(err, { auth_method: "password", oauth_provider: null, imap_host: body.imapHost }),
+      });
+    }
     const account = accountsRepo.create(body);
     syncManager.startAccount(account.id).catch((err) =>
       app.log.error({ err, accountId: account.id }, "sync start failed"),
@@ -82,6 +99,25 @@ export async function registerRoutes(app: FastifyInstance) {
   app.put<{ Params: { id: string } }>("/api/accounts/:id", async (req, reply) => {
     const id = Number(req.params.id);
     const patch = req.body as any;
+    const existing = accountsRepo.getRow(id);
+    if (!existing) return reply.code(404).send({ error: "account not found" });
+    // A new password is checked against the server before it replaces the
+    // working credentials.
+    if (patch?.password) {
+      try {
+        await verifyImapLogin({
+          host: patch.imapHost ?? existing.imap_host,
+          port: Number(patch.imapPort ?? existing.imap_port),
+          secure: patch.imapSecure ?? !!existing.imap_secure,
+          user: existing.email,
+          password: patch.password,
+        });
+      } catch (err: any) {
+        return reply.code(400).send({
+          error: describeSyncError(err, { auth_method: "password", oauth_provider: null, imap_host: patch.imapHost ?? existing.imap_host }),
+        });
+      }
+    }
     const updated = accountsRepo.update(id, patch ?? {});
     if (!updated) return reply.code(404).send({ error: "account not found" });
     // Restart sync so the new creds/hosts take effect on the next pass.

@@ -8,9 +8,12 @@ import type {
   ContactDto,
   FilterDto,
   FolderDto,
+  GoogleClientInfo,
+  GoogleClientInput,
   MessageBodyDto,
   NewAccountInput,
   OAuthProviderInfo,
+  ProviderDetectResult,
   SearchQuery,
   TagDto,
   ThreadDto,
@@ -132,6 +135,12 @@ export const api = {
 
   // OAuth
   oauthProviders: () => req<OAuthProviderInfo[]>("GET", "/api/oauth/providers"),
+  googleClient: () => req<GoogleClientInfo>("GET", "/api/oauth/google/client"),
+  saveGoogleClient: (input: GoogleClientInput) =>
+    req<{ ok: true; verified: boolean }>("PUT", "/api/oauth/google/client", input),
+  clearGoogleClient: () => req("DELETE", "/api/oauth/google/client"),
+  detectMailProvider: (email: string) =>
+    req<ProviderDetectResult>("GET", `/api/oauth/detect?email=${encodeURIComponent(email)}`),
 
   // Filters
   filters: () => req<FilterDto[]>("GET", "/api/filters"),

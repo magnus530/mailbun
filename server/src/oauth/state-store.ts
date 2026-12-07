@@ -8,10 +8,10 @@ interface PendingFlow {
   provider: OAuthProvider;
   verifier: string;
   createdAt: number;
-  // Origin of the SPA that started the flow (e.g. http://127.0.0.1:5173 in
-  // dev). Used to send the user back to the right place after the callback.
-  // Same-origin in prod, cross-origin in dev where Vite proxies to us.
-  spaOrigin: string;
+  // The OAuth client the flow was started with — the code can only be
+  // redeemed by that same client.
+  clientId: string;
+  clientSecret: string | null;
 }
 
 const store = new Map<string, PendingFlow>();

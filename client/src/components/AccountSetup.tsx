@@ -1,246 +1,270 @@
-import { useEffect, useMemo, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, X, KeyRound } from "lucide-react";
-import { api, ApiError } from "../lib/api";
+import { useEffect, useState } from "react";
+import { ArrowLeft, ArrowRight, ChevronRight, Lock, X } from "lucide-react";
+import clsx from "clsx";
+import { api } from "../lib/api";
 import { useOAuthProviders } from "../lib/hooks";
-import { detectProvider } from "../lib/providers";
+import { useOAuthSignIn } from "../lib/oauth";
+import { kindForEmail, PICKER_ORDER, PROVIDERS, type ProviderKind } from "../lib/providers";
+import { GmailSetup, SetupFooterContext, type GmailView } from "./setup/GmailSetup";
+import { OutlookSetup } from "./setup/OutlookSetup";
+import { PasswordSetup } from "./setup/PasswordSetup";
+import { ConnectedView, OAuthFailed, OAuthWaiting } from "./setup/OAuthStatus";
+import { ProviderLogo, Spinner } from "./setup/ui";
 
 interface Props {
   onClose: () => void;
 }
 
+type Screen =
+  | { kind: "pick" }
+  | { kind: "gmail"; view: GmailView; workspace: boolean }
+  | { kind: "outlook" }
+  | { kind: Exclude<ProviderKind, "gmail" | "outlook"> };
+
 export function AccountSetup({ onClose }: Props) {
-  const qc = useQueryClient();
+  const [screen, setScreen] = useState<Screen>({ kind: "pick" });
   const [email, setEmail] = useState("");
-  const [displayName, setDisplayName] = useState("");
-  const [password, setPassword] = useState("");
-  const [usePasswordInstead, setUsePasswordInstead] = useState(false);
+  const [connected, setConnected] = useState<{ email: string; providerName: string } | null>(null);
+  const oauth = useOAuthSignIn();
+  const [footerEl, setFooterEl] = useState<HTMLDivElement | null>(null);
+  const providers = useOAuthProviders();
+  const msProvider = providers.data?.find((p) => p.provider === "microsoft");
 
-  const detected = useMemo(() => detectProvider(email), [email]);
-  const oauthProviders = useOAuthProviders();
-  const availableOAuth = useMemo(() => {
-    return (oauthProviders.data ?? []).filter((p) => p.configured);
-  }, [oauthProviders.data]);
-  // If the typed email matches a known OAuth provider AND that provider is
-  // configured server-side, recommend OAuth. The user can opt out via the
-  // "Use a password instead" link.
-  const oauthMatch = useMemo(() => {
-    if (!detected?.oauth) return null;
-    return availableOAuth.find((p) => p.provider === detected.oauth) ?? null;
-  }, [detected, availableOAuth]);
-  const [imapHost, setImapHost] = useState("");
-  const [imapPort, setImapPort] = useState(993);
-  const [imapSecure, setImapSecure] = useState(true);
-  const [smtpHost, setSmtpHost] = useState("");
-  const [smtpPort, setSmtpPort] = useState(465);
-  const [smtpSecure, setSmtpSecure] = useState(true);
-
-  // Auto-fill from detected provider until user explicitly edits.
   useEffect(() => {
-    if (detected) {
-      setImapHost(detected.imapHost);
-      setImapPort(detected.imapPort);
-      setImapSecure(detected.imapSecure);
-      setSmtpHost(detected.smtpHost);
-      setSmtpPort(detected.smtpPort);
-      setSmtpSecure(detected.smtpSecure);
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  // OAuth finished in the browser → success screen.
+  useEffect(() => {
+    if (oauth.state.phase === "done") {
+      setConnected({ email: oauth.state.email, providerName: oauth.state.provider === "google" ? "Gmail" : "Outlook" });
     }
-  }, [detected]);
+  }, [oauth.state]);
 
-  const create = useMutation({
-    mutationFn: () =>
-      api.createAccount({
-        email,
-        displayName: displayName || undefined,
-        password,
-        imapHost, imapPort, imapSecure,
-        smtpHost, smtpPort, smtpSecure,
-      }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["accounts"] });
-      onClose();
-    },
-  });
-  const error = create.error instanceof ApiError ? create.error.message : null;
-  const formValid = email.includes("@") && password && imapHost && smtpHost;
+  const restart = () => {
+    oauth.reset();
+    setConnected(null);
+    setEmail("");
+    setScreen({ kind: "pick" });
+  };
 
-  // Show the OAuth path if the typed email matches a configured provider and
-  // the user hasn't explicitly opted into password auth for this account.
-  const showOAuthPath = !!oauthMatch && !usePasswordInstead;
+  const goto = (kind: ProviderKind, workspace = false) => {
+    if (kind === "gmail") setScreen({ kind: "gmail", view: "method", workspace });
+    else if (kind === "outlook") setScreen({ kind: "outlook" });
+    else setScreen({ kind });
+  };
+
+  const back = () => {
+    if (oauth.state.phase !== "idle") { oauth.reset(); return; }
+    if (screen.kind === "gmail" && screen.view !== "method") {
+      setScreen({ ...screen, view: "method" });
+      return;
+    }
+    setScreen({ kind: "pick" });
+  };
+
+  const { title, subtitle, logo } = headerFor(screen, connected);
+
+  let body: React.ReactNode;
+  if (connected) {
+    body = <ConnectedView email={connected.email} providerName={connected.providerName} onDone={onClose} onAddAnother={restart} />;
+  } else if (oauth.state.phase === "waiting") {
+    body = <OAuthWaiting state={oauth.state} onReopen={oauth.reopen} onCancel={oauth.reset} />;
+  } else if (oauth.state.phase === "failed") {
+    const provider = oauth.state.provider;
+    body = (
+      <OAuthFailed
+        state={oauth.state}
+        onBack={oauth.reset}
+        onRetry={() => oauth.start(provider, { loginHint: email })}
+      />
+    );
+  } else if (screen.kind === "pick") {
+    body = <ProviderPicker email={email} setEmail={setEmail} onPick={goto} />;
+  } else if (screen.kind === "gmail") {
+    body = (
+      <GmailSetup
+        view={screen.view}
+        setView={(view) => setScreen({ ...screen, view })}
+        workspace={screen.workspace}
+        email={email}
+        setEmail={setEmail}
+        onStartOAuth={(hint) => oauth.start("google", { loginHint: hint })}
+        onConnected={(e) => setConnected({ email: e, providerName: "Gmail" })}
+      />
+    );
+  } else if (screen.kind === "outlook") {
+    body = (
+      <OutlookSetup
+        email={email}
+        setEmail={setEmail}
+        provider={msProvider}
+        onStartOAuth={(hint) => oauth.start("microsoft", { loginHint: hint })}
+      />
+    );
+  } else {
+    body = (
+      <PasswordSetup
+        key={screen.kind}
+        kind={screen.kind}
+        email={email}
+        setEmail={setEmail}
+        onConnected={(e) => setConnected({ email: e, providerName: PROVIDERS[screen.kind].name })}
+      />
+    );
+  }
+
+  const showBack = !connected && (screen.kind !== "pick" || oauth.state.phase !== "idle");
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <div className="flex max-h-[90vh] w-full max-w-md flex-col rounded-2xl border border-border bg-bg shadow-2xl">
-        <div className="flex shrink-0 items-center justify-between border-b border-border px-5 py-3">
-          <h2 className="text-base font-semibold">Add an email account</h2>
-          <button onClick={onClose} className="rounded p-1 text-fg-muted hover:bg-bg-hover">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="account-setup-title"
+        className="flex max-h-[min(92vh,760px)] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-border bg-bg shadow-2xl"
+      >
+        <header className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-3">
+          {showBack ? (
+            <button onClick={back} className="rounded-lg p-1.5 text-fg-muted hover:bg-bg-hover hover:text-fg" title="Back">
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          ) : null}
+          {logo ? <ProviderLogo kind={logo} size="sm" /> : null}
+          <div className="min-w-0 flex-1">
+            <h2 id="account-setup-title" className="truncate text-[15px] font-semibold">{title}</h2>
+            {subtitle ? <p className="truncate text-xs text-fg-subtle">{subtitle}</p> : null}
+          </div>
+          <button onClick={onClose} className="rounded-lg p-1.5 text-fg-muted hover:bg-bg-hover hover:text-fg" title="Close">
             <X className="h-4 w-4" />
           </button>
-        </div>
+        </header>
 
-        {/* Quick OAuth shortcut shown only before the user starts typing. */}
-        {availableOAuth.length > 0 && email === "" ? (
-          <div className="shrink-0 space-y-2 border-b border-border bg-bg-subtle px-5 py-3">
-            <p className="text-xs font-medium text-fg-muted">Quick sign-in</p>
-            <div className="flex flex-col gap-2">
-              {availableOAuth.map((p) => (
-                <a
-                  key={p.provider}
-                  href={`/api/oauth/${p.provider}/start`}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-border bg-bg px-4 py-2 text-sm font-medium hover:bg-bg-hover"
-                >
-                  <ProviderGlyph provider={p.provider} />
-                  Sign in with {p.displayName}
-                </a>
-              ))}
-            </div>
-            <p className="text-[11px] text-fg-subtle">
-              Recommended for Gmail / Outlook — no app password required.
-            </p>
+        <SetupFooterContext.Provider value={footerEl}>
+          <div className="min-h-0 flex-1 overflow-y-auto p-6" key={screenKey(screen, oauth.state.phase, !!connected)}>
+            {body}
           </div>
-        ) : null}
-
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="Email">
-              <input
-                className="input" type="email" value={email}
-                onChange={(e) => { setEmail(e.target.value); setUsePasswordInstead(false); }}
-                placeholder="you@example.com"
-                autoFocus
-              />
-            </Field>
-            <Field label="Display name">
-              <input
-                className="input" value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Your Name"
-              />
-            </Field>
-          </div>
-
-          {showOAuthPath ? (
-            <div className="space-y-2 rounded-xl border border-accent/40 bg-accent/5 p-4">
-              <p className="text-sm">
-                <strong>{oauthMatch!.displayName}</strong> account detected — sign in with one click.
-              </p>
-              <a
-                href={`/api/oauth/${oauthMatch!.provider}/start`}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-white hover:bg-accent-hover"
-              >
-                <ProviderGlyph provider={oauthMatch!.provider} className="text-white" />
-                Continue with {oauthMatch!.displayName}
-              </a>
-              <button
-                type="button"
-                onClick={() => setUsePasswordInstead(true)}
-                className="text-xs text-fg-muted hover:text-fg"
-              >
-                Use a password instead
-              </button>
-            </div>
-          ) : null}
-
-          <Field label="App password">
-            <input
-              className="input" type="password" value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="App-specific password"
-            />
-            {detected?.hint ? (
-              <p className="text-xs text-fg-muted"><KeyRound className="mr-1 inline h-3 w-3" />{detected.hint}</p>
-            ) : null}
-          </Field>
-
-          <div className="space-y-3 border-t border-border pt-3">
-            <p className="text-xs font-medium uppercase tracking-wider text-fg-subtle">IMAP (incoming)</p>
-            <div className="grid grid-cols-3 gap-3">
-              <Field label="Host">
-                <input className="input" value={imapHost} onChange={(e) => setImapHost(e.target.value)} />
-              </Field>
-              <Field label="Port">
-                <input className="input" type="number" value={imapPort} onChange={(e) => setImapPort(Number(e.target.value))} />
-              </Field>
-              <Field label="TLS">
-                <select
-                  className="input"
-                  value={imapSecure ? "tls" : "starttls"}
-                  onChange={(e) => setImapSecure(e.target.value === "tls")}
-                >
-                  <option value="tls">SSL/TLS</option>
-                  <option value="starttls">STARTTLS</option>
-                </select>
-              </Field>
-            </div>
-            <p className="text-xs font-medium uppercase tracking-wider text-fg-subtle">SMTP (outgoing)</p>
-            <div className="grid grid-cols-3 gap-3">
-              <Field label="Host">
-                <input className="input" value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} />
-              </Field>
-              <Field label="Port">
-                <input className="input" type="number" value={smtpPort} onChange={(e) => setSmtpPort(Number(e.target.value))} />
-              </Field>
-              <Field label="TLS">
-                <select
-                  className="input"
-                  value={smtpSecure ? "tls" : "starttls"}
-                  onChange={(e) => setSmtpSecure(e.target.value === "tls")}
-                >
-                  <option value="tls">SSL/TLS</option>
-                  <option value="starttls">STARTTLS</option>
-                </select>
-              </Field>
-            </div>
-          </div>
-
-          {error ? <p className="text-xs text-rose-400">{error}</p> : null}
-        </div>
-        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-border bg-bg-subtle px-5 py-3">
-          <button onClick={onClose} className="btn-ghost">Cancel</button>
-          <button
-            disabled={!formValid || create.isPending}
-            onClick={() => create.mutate()}
-            className="btn-primary"
-          >
-            <Plus className="h-4 w-4" />
-            {create.isPending ? "Connecting…" : "Add account"}
-          </button>
-        </div>
+        </SetupFooterContext.Provider>
+        {/* Screens portal their primary action here; hidden when empty. */}
+        <div ref={setFooterEl} className="shrink-0 border-t border-border bg-bg-subtle/60 px-6 py-4 empty:hidden" />
       </div>
     </div>
   );
 }
 
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <label className="block space-y-1">
-      <span className="text-xs font-medium text-fg-muted">{label}</span>
-      {children}
-    </label>
-  );
+function screenKey(s: Screen, phase: string, connected: boolean) {
+  if (connected) return "connected";
+  if (phase !== "idle") return `oauth-${phase}`;
+  return s.kind === "gmail" ? `gmail-${s.view}` : s.kind;
 }
 
-function ProviderGlyph({ provider, className }: { provider: string; className?: string }) {
-  if (provider === "google") {
-    // Trimmed multicolor "G" mark — recognizable without trademark issues.
-    return (
-      <svg viewBox="0 0 24 24" className={`h-4 w-4 ${className ?? ""}`} aria-hidden>
-        <path fill="#4285F4" d="M22 12.2c0-.7-.1-1.4-.2-2H12v3.8h5.6c-.2 1.3-1 2.4-2.1 3.1v2.6h3.4c2-1.8 3.1-4.5 3.1-7.5z"/>
-        <path fill="#34A853" d="M12 22c2.8 0 5.2-.9 6.9-2.5l-3.4-2.6c-.9.6-2.1 1-3.5 1-2.7 0-4.9-1.8-5.7-4.2H2.8v2.7C4.5 19.9 8 22 12 22z"/>
-        <path fill="#FBBC05" d="M6.3 13.7c-.2-.6-.3-1.2-.3-1.7s.1-1.1.3-1.7V7.6H2.8C2.3 8.9 2 10.4 2 12s.3 3.1.8 4.4l3.5-2.7z"/>
-        <path fill="#EA4335" d="M12 5.7c1.5 0 2.9.5 3.9 1.5l3-3C17.2 2.6 14.8 1.5 12 1.5 8 1.5 4.5 3.6 2.8 6.7l3.5 2.7c.8-2.4 3-4.2 5.7-4.2z"/>
-      </svg>
-    );
+function headerFor(s: Screen, connected: unknown): { title: string; subtitle?: string; logo?: ProviderKind } {
+  if (connected) return { title: "All set" };
+  switch (s.kind) {
+    case "pick":
+      return { title: "Add an email account", subtitle: "Your mail stays on this computer, encrypted with your master password." };
+    case "gmail": {
+      const name = s.workspace ? "Google Workspace" : "Gmail";
+      if (s.view === "apppw") return { title: `Connect ${name}`, subtitle: "Using an app password", logo: "gmail" };
+      if (s.view === "oauth") return { title: `Connect ${name}`, subtitle: "Signing in with Google", logo: "gmail" };
+      return { title: `Connect ${name}`, logo: "gmail" };
+    }
+    case "outlook":
+      return { title: "Connect Outlook", subtitle: "Outlook.com, Hotmail, Live and Microsoft 365", logo: "outlook" };
+    default:
+      return { title: `Connect ${PROVIDERS[s.kind].name}`, subtitle: PROVIDERS[s.kind].tagline, logo: s.kind };
   }
-  if (provider === "microsoft") {
-    return (
-      <svg viewBox="0 0 24 24" className={`h-4 w-4 ${className ?? ""}`} aria-hidden>
-        <path fill="#F25022" d="M3 3h8.5v8.5H3z"/>
-        <path fill="#7FBA00" d="M12.5 3H21v8.5h-8.5z"/>
-        <path fill="#00A4EF" d="M3 12.5h8.5V21H3z"/>
-        <path fill="#FFB900" d="M12.5 12.5H21V21h-8.5z"/>
-      </svg>
-    );
-  }
-  return null;
+}
+
+// ---------------------------------------------------------------------------
+
+function ProviderPicker({
+  email, setEmail, onPick,
+}: {
+  email: string;
+  setEmail: (v: string) => void;
+  onPick: (kind: ProviderKind, workspace?: boolean) => void;
+}) {
+  const [detecting, setDetecting] = useState(false);
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const guess = valid ? kindForEmail(email) : null;
+
+  const proceed = async () => {
+    if (!valid) return;
+    if (guess) { onPick(guess); return; }
+    // Custom domain: check its MX records for Google Workspace / Microsoft 365.
+    setDetecting(true);
+    try {
+      const r = await api.detectMailProvider(email.trim());
+      if (r.provider === "google") onPick("gmail", true);
+      else if (r.provider === "microsoft") onPick("outlook");
+      else onPick("other");
+    } catch {
+      onPick("other");
+    } finally {
+      setDetecting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-6 animate-setup-in">
+      <form onSubmit={(e) => { e.preventDefault(); void proceed(); }} className="space-y-2">
+        <label htmlFor="setup-email" className="text-sm font-medium">What's your email address?</label>
+        <div className="flex gap-2">
+          <input
+            id="setup-email"
+            className="input !py-2.5 text-[15px]"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="you@example.com"
+            autoComplete="email"
+            autoFocus
+          />
+          <button type="submit" disabled={!valid || detecting} className="btn-primary !w-auto shrink-0 px-5">
+            {detecting ? <Spinner className="h-4 w-4" /> : <>Continue <ArrowRight className="h-4 w-4" /></>}
+          </button>
+        </div>
+        <p className={clsx("h-4 text-xs transition", guess ? "text-fg-muted" : "text-transparent")}>
+          {guess ? <>Looks like a <span className="font-medium text-fg">{PROVIDERS[guess].name}</span> account. We'll set it up for you.</> : "."}
+        </p>
+      </form>
+
+      <div className="flex items-center gap-3 text-[11px] font-medium uppercase tracking-wider text-fg-subtle">
+        <span className="h-px flex-1 bg-border" /> or choose your provider <span className="h-px flex-1 bg-border" />
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        {PICKER_ORDER.map((k) => {
+          const p = PROVIDERS[k];
+          const featured = k === "gmail" || k === "outlook";
+          return (
+            <button
+              key={k}
+              type="button"
+              onClick={() => onPick(k)}
+              className={clsx(
+                "group flex items-center gap-3 rounded-xl border border-border p-3 text-left transition hover:border-accent/50 hover:bg-bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50",
+                featured && "bg-bg-subtle/60",
+                k === "other" && "col-span-2",
+              )}
+            >
+              <ProviderLogo kind={k} />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm font-medium text-fg">{p.name}</span>
+                <span className="block truncate text-[11.5px] text-fg-subtle">{p.tagline}</span>
+              </span>
+              <ChevronRight className="h-4 w-4 shrink-0 text-fg-subtle opacity-0 transition group-hover:translate-x-0.5 group-hover:opacity-100" />
+            </button>
+          );
+        })}
+      </div>
+
+      <p className="flex items-center justify-center gap-1.5 text-[11.5px] text-fg-subtle">
+        <Lock className="h-3 w-3" /> Mailbun connects straight to your provider. No servers in between.
+      </p>
+    </div>
+  );
 }

@@ -89,7 +89,7 @@ export class AccountSync {
       accountsRepo.updateSyncedAt(this.accountId, Date.now());
       emit({ type: "sync:done", accountId: this.accountId });
     } catch (err: any) {
-      const msg = describeSyncError(err);
+      const msg = describeSyncError(err, accountsRepo.getRow(this.accountId));
       this.log.error({ err }, "account sync failed");
       accountsRepo.setError(this.accountId, msg);
       emit({ type: "sync:error", accountId: this.accountId, error: msg });
@@ -228,8 +228,25 @@ export class AccountSync {
 // collapses a failed login to a generic "Command failed"; the useful signal
 // is on the error object (authenticationFailed / responseText). Surface a
 // clear, actionable line for the common cases instead.
-export function describeSyncError(err: any): string {
+export function describeSyncError(
+  err: any,
+  account?: { auth_method: string; oauth_provider: string | null; imap_host?: string } | null,
+): string {
+  // Token layer already produced a user-facing "reconnect" message.
+  if (err?.reauthRequired) return err.message;
   if (err?.authenticationFailed || err?.serverResponseCode === "AUTHENTICATIONFAILED") {
+    if (account?.auth_method === "oauth" && account.oauth_provider === "microsoft") {
+      return "Outlook refused IMAP access. Make sure IMAP is on (Outlook.com: Settings → Mail → Forwarding and IMAP; work accounts: ask your admin to enable IMAP), then reconnect.";
+    }
+    if (account?.auth_method === "oauth") {
+      return "Gmail refused the sign-in — reconnect this account.";
+    }
+    if (/gmail|googlemail/i.test(account?.imap_host ?? "")) {
+      return "Gmail rejected the password. Use a 16-character app password from myaccount.google.com/apppasswords — your normal Google password won't work.";
+    }
+    if (/office365|outlook/i.test(account?.imap_host ?? "")) {
+      return "Microsoft no longer accepts passwords for Outlook IMAP — use “Sign in with Microsoft” instead.";
+    }
     return "Invalid credentials — check the email and password (some providers require an app password).";
   }
   if (/ENOTFOUND|EAI_AGAIN|getaddrinfo/i.test(err?.message ?? "")) {

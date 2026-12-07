@@ -19,12 +19,37 @@ export interface AccountDto {
   lastError: string | null;
   authMethod: AuthMethod;
   oauthProvider: OAuthProvider | null;
+  // True when the stored OAuth grant was rejected (revoked, expired, or the
+  // OAuth client was removed). The UI shows a "Reconnect" call to action.
+  needsReauth: boolean;
 }
 
 export interface OAuthProviderInfo {
   provider: OAuthProvider;
   configured: boolean;
   displayName: string;
+  // Where the OAuth client comes from: "user" = pasted by the user in the
+  // setup wizard (Google), "builtin" = shipped with the app / env var.
+  source: "user" | "builtin" | null;
+}
+
+// The user's own Google Cloud OAuth client (Desktop app type). The secret is
+// never sent back to the UI — only whether one is stored.
+export interface GoogleClientInfo {
+  clientId: string | null;
+  hasSecret: boolean;
+  source: "user" | "builtin" | null;
+}
+
+export interface GoogleClientInput {
+  clientId: string;
+  clientSecret: string;
+}
+
+// Result of an MX-based provider lookup for custom domains (Google
+// Workspace / Microsoft 365 hosted mail).
+export interface ProviderDetectResult {
+  provider: OAuthProvider | null;
 }
 
 export interface NewAccountInput {
@@ -200,6 +225,10 @@ export type ServerEvent =
   | { type: "sync:progress"; accountId: number; folder: string; done: number; total: number }
   | { type: "sync:done"; accountId: number }
   | { type: "sync:error"; accountId: number; error: string }
+  // Browser-based OAuth sign-in finished (the callback runs in the system
+  // browser, so the app learns the outcome over the socket).
+  | { type: "oauth:done"; accountId: number; email: string; provider: OAuthProvider }
+  | { type: "oauth:failed"; provider: OAuthProvider; error: string; detail?: string }
   | { type: "thread:new"; threadId: number }
   | { type: "thread:update"; threadId: number }
   | { type: "thread:delete"; threadId: number }

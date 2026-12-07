@@ -26,14 +26,17 @@ On first launch the UI prompts you to set a master password — this encrypts th
 
 ## Adding an account
 
-Two paths:
+Click **Add account**, type your email address, and the wizard picks the
+right path, including Google Workspace and Microsoft 365 on custom domains.
+Every step links straight to the page you need.
 
-- **OAuth (recommended for Gmail / Outlook):** one-time setup of a free
-  OAuth client per provider — see [docs/oauth-setup.md](docs/oauth-setup.md).
-  After setup, "Sign in with Google / Microsoft" buttons appear in the
-  Add-account dialog, no app password needed.
-- **App password (works for any IMAP/SMTP provider):** generate an
-  app-specific password in your provider's account settings, paste it into
-  the dialog. For Gmail this lives at
-  <https://myaccount.google.com/apppasswords>. For Purelymail, Fastmail, or
-  any custom domain, use the standard account password.
+- **Gmail:** an **app password** (recommended, about 2 minutes, never
+  expires), or **Sign in with Google** using your own free Google Cloud
+  app. The wizard walks you through creating it, about 10 minutes once.
+- **Outlook / Hotmail / Microsoft 365:** **Sign in with Microsoft**.
+  Microsoft no longer allows app passwords for Outlook mail.
+- **iCloud, Yahoo, Fastmail, Proton (Bridge), any IMAP server:** an app
+  password, with step-by-step links in the wizard.
+
+Building from source? See [docs/oauth-setup.md](docs/oauth-setup.md) for the
+one-time Microsoft app registration.

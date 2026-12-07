@@ -251,6 +251,19 @@ const migrations: { id: number; sql: string }[] = [
         ('Birthdays',      '#d81b60', 0, 'mine', CAST(strftime('%s','now') AS INTEGER) * 1000);
     `,
   },
+  {
+    // OAuth accounts remember which OAuth client issued their refresh token
+    // (a refresh token only works with the client that minted it). For
+    // Google this is the user's own Cloud project; for Microsoft the app's
+    // built-in public client. needs_reauth flags grants the provider
+    // rejected so the UI can offer a one-click "Reconnect".
+    id: 6,
+    sql: `
+      ALTER TABLE accounts ADD COLUMN oauth_client_id TEXT;
+      ALTER TABLE accounts ADD COLUMN encrypted_oauth_client_secret BLOB;
+      ALTER TABLE accounts ADD COLUMN needs_reauth INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 export function applyMigrations(db: Db) {

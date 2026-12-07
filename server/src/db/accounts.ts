@@ -22,6 +22,9 @@ export interface AccountRow {
   auth_method: AuthMethod;
   oauth_provider: OAuthProvider | null;
   encrypted_oauth_refresh: Buffer | null;
+  oauth_client_id: string | null;
+  encrypted_oauth_client_secret: Buffer | null;
+  needs_reauth: number;
 }
 
 function rowToDto(row: AccountRow): AccountDto {
@@ -40,6 +43,7 @@ function rowToDto(row: AccountRow): AccountDto {
     lastError: row.last_error,
     authMethod: row.auth_method,
     oauthProvider: row.oauth_provider,
+    needsReauth: !!row.needs_reauth,
   };
 }
 
@@ -99,6 +103,17 @@ export const accountsRepo = {
           ? vault.encryptString(patch.password)
           : existing.encrypted_password,
     };
+    // A new password on an OAuth account switches it to password auth
+    // (e.g. a Gmail account moving from OAuth to an app password).
+    const switchToPassword = !!patch.password && existing.auth_method === "oauth";
+    if (switchToPassword) {
+      db.prepare(
+        `UPDATE accounts SET auth_method = 'password', oauth_provider = NULL,
+           encrypted_oauth_refresh = NULL, oauth_client_id = NULL,
+           encrypted_oauth_client_secret = NULL, needs_reauth = 0
+         WHERE id = ?`,
+      ).run(id);
+    }
     db.prepare(
       `UPDATE accounts SET
          display_name = ?, imap_host = ?, imap_port = ?, imap_secure = ?,
@@ -140,6 +155,8 @@ export const accountsRepo = {
     displayName?: string | null;
     provider: OAuthProvider;
     refreshToken: string;
+    clientId: string;
+    clientSecret?: string | null;
     imapHost: string;
     imapPort: number;
     imapSecure: boolean;
@@ -149,6 +166,7 @@ export const accountsRepo = {
     color?: string;
   }): AccountDto {
     const encRefresh = vault.encryptString(input.refreshToken);
+    const encSecret = input.clientSecret ? vault.encryptString(input.clientSecret) : null;
     const empty = vault.encryptString(""); // placeholder for the NOT NULL password column
     // If an account with this email already exists, swap it to OAuth.
     const existing = db.prepare("SELECT id FROM accounts WHERE email = ?").get(input.email) as
@@ -162,7 +180,9 @@ export const accountsRepo = {
            color = COALESCE(?, color),
            auth_method = 'oauth', oauth_provider = ?,
            encrypted_oauth_refresh = ?,
+           oauth_client_id = ?, encrypted_oauth_client_secret = ?,
            encrypted_password = ?,
+           needs_reauth = 0,
            last_error = NULL
          WHERE id = ?`,
       ).run(
@@ -170,7 +190,7 @@ export const accountsRepo = {
         input.imapHost, input.imapPort, input.imapSecure ? 1 : 0,
         input.smtpHost, input.smtpPort, input.smtpSecure ? 1 : 0,
         input.color ?? null,
-        input.provider, encRefresh, empty, existing.id,
+        input.provider, encRefresh, input.clientId, encSecret, empty, existing.id,
       );
       return this.get(existing.id)!;
     }
@@ -178,16 +198,44 @@ export const accountsRepo = {
       INSERT INTO accounts (
         email, display_name, imap_host, imap_port, imap_secure,
         smtp_host, smtp_port, smtp_secure, encrypted_password, color, created_at,
-        auth_method, oauth_provider, encrypted_oauth_refresh
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'oauth', ?, ?)
+        auth_method, oauth_provider, encrypted_oauth_refresh,
+        oauth_client_id, encrypted_oauth_client_secret
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'oauth', ?, ?, ?, ?)
     `).run(
       input.email, input.displayName ?? null,
       input.imapHost, input.imapPort, input.imapSecure ? 1 : 0,
       input.smtpHost, input.smtpPort, input.smtpSecure ? 1 : 0,
       empty, input.color ?? "#3b82f6", Date.now(),
-      input.provider, encRefresh,
+      input.provider, encRefresh, input.clientId, encSecret,
     );
     return this.get(result.lastInsertRowid as number)!;
+  },
+  // The OAuth client an account's refresh token belongs to. Null for
+  // accounts created before migration 6 — callers fall back to the
+  // currently configured client.
+  getOAuthClient(id: number): { clientId: string; clientSecret: string | null } | null {
+    const row = this.getRow(id);
+    if (!row?.oauth_client_id) return null;
+    return {
+      clientId: row.oauth_client_id,
+      clientSecret: row.encrypted_oauth_client_secret
+        ? vault.decryptString(row.encrypted_oauth_client_secret)
+        : null,
+    };
+  },
+  setOAuthClient(id: number, clientId: string, clientSecret: string | null) {
+    const enc = clientSecret ? vault.encryptString(clientSecret) : null;
+    db.prepare(
+      "UPDATE accounts SET oauth_client_id = ?, encrypted_oauth_client_secret = ? WHERE id = ?",
+    ).run(clientId, enc, id);
+  },
+  setNeedsReauth(id: number, message: string) {
+    db.prepare("UPDATE accounts SET needs_reauth = 1, last_error = ? WHERE id = ?").run(message, id);
+  },
+  findByEmail(email: string): AccountRow | null {
+    const row = db.prepare("SELECT * FROM accounts WHERE email = ? COLLATE NOCASE").get(email) as
+      | AccountRow | undefined;
+    return row ?? null;
   },
   setOAuthRefresh(id: number, refreshToken: string) {
     const enc = vault.encryptString(refreshToken);

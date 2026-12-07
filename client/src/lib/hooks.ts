@@ -76,6 +76,10 @@ export function useServerEvents() {
             qc.invalidateQueries({ queryKey: ["folders"] });
           }
           break;
+        case "oauth:done":
+          qc.invalidateQueries({ queryKey: ["accounts"] });
+          qc.invalidateQueries({ queryKey: ["folders"] });
+          break;
       }
     });
     return () => { off(); };

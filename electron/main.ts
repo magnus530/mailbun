@@ -31,7 +31,7 @@ const isDev = !app.isPackaged;
 let mainWindow: BrowserWindow | null = null;
 let serverInstance: { close: () => Promise<void> } | null = null;
 
-// OAuth client IDs for release builds. credentials.ts is gitignored and only
+// Microsoft OAuth client ID for release builds. credentials.ts is gitignored and only
 // present in official builds; without it (dev / open-source checkout) the
 // server falls back to reading .env.
 async function loadBakedCredentials(): Promise<Record<string, string>> {
@@ -55,9 +55,13 @@ async function startServer(): Promise<void> {
   // Plain (non-pretty) logging — no pino-pretty worker thread in the bundle.
   process.env.NODE_ENV = "production";
 
-  // Bake OAuth IDs in so packaged users never touch a .env file.
+  // Bake the Microsoft public client ID in so packaged users never touch a
+  // .env file. Google is deliberately excluded: each user brings their own
+  // Google Cloud client (or an app password), so a stale GOOGLE_* entry in
+  // credentials.ts must never ship.
   const baked = await loadBakedCredentials();
   for (const [key, value] of Object.entries(baked)) {
+    if (key.startsWith("GOOGLE_")) continue;
     if (value) process.env[key] = value;
   }
 
