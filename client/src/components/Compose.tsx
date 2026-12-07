@@ -6,6 +6,7 @@ import type { AddressDto, ComposeInput } from "@mailclient/shared";
 import { api, ApiError } from "../lib/api";
 import { useAccounts } from "../lib/hooks";
 import { useAppStore } from "../lib/store";
+import { RecipientInput } from "./RecipientInput";
 
 export function Compose() {
   const composing = useAppStore((s) => s.composing);
@@ -36,6 +37,7 @@ function ComposeInner({ replyTo, onClose }: InnerProps) {
   const [subject, setSubject] = useState("");
   const [body, setBody] = useState("");
   const [minimized, setMinimized] = useState(false);
+  const selfAddress = accounts.data?.find((a) => a.id === accountId)?.email;
 
   // Default account = first one.
   useEffect(() => {
@@ -77,6 +79,7 @@ function ComposeInner({ replyTo, onClose }: InnerProps) {
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["threads"] });
+      qc.invalidateQueries({ queryKey: ["contacts"] });
       onClose();
     },
   });
@@ -132,7 +135,7 @@ function ComposeInner({ replyTo, onClose }: InnerProps) {
           </select>
         </Row>
         <Row label="To">
-          <input className="input" value={to} onChange={(e) => setTo(e.target.value)} placeholder="recipient@example.com" autoFocus />
+          <RecipientInput selfAddress={selfAddress} value={to} onChange={setTo} placeholder="recipient@example.com" autoFocus />
           {!showCcBcc ? (
             <button
               type="button"
@@ -146,10 +149,10 @@ function ComposeInner({ replyTo, onClose }: InnerProps) {
         {showCcBcc ? (
           <>
             <Row label="Cc">
-              <input className="input" value={cc} onChange={(e) => setCc(e.target.value)} placeholder="cc@example.com" />
+              <RecipientInput selfAddress={selfAddress} value={cc} onChange={setCc} placeholder="cc@example.com" />
             </Row>
             <Row label="Bcc">
-              <input className="input" value={bcc} onChange={(e) => setBcc(e.target.value)} placeholder="bcc@example.com" />
+              <RecipientInput selfAddress={selfAddress} value={bcc} onChange={setBcc} placeholder="bcc@example.com" />
             </Row>
           </>
         ) : null}

@@ -207,6 +207,50 @@ const migrations: { id: number; sql: string }[] = [
       CREATE INDEX idx_messages_category ON messages(category);
     `,
   },
+  {
+    // Local calendar: calendars (colour-coded, toggleable) holding events,
+    // tasks and appointments. Times are epoch ms; all-day items span local
+    // midnights with an exclusive end. Repeating items store the first
+    // occurrence and are expanded per requested range (see db/calendar.ts).
+    id: 5,
+    sql: `
+      CREATE TABLE calendars (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        color TEXT NOT NULL DEFAULT '#3b82f6',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        visible INTEGER NOT NULL DEFAULT 1,
+        section TEXT NOT NULL DEFAULT 'mine',
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE calendar_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        calendar_id INTEGER NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL DEFAULT 'event',
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        attendees TEXT NOT NULL DEFAULT '',
+        start_at INTEGER NOT NULL,
+        end_at INTEGER NOT NULL,
+        all_day INTEGER NOT NULL DEFAULT 0,
+        completed INTEGER NOT NULL DEFAULT 0,
+        recurrence TEXT NOT NULL DEFAULT 'none',
+        color TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX idx_calendar_items_range ON calendar_items(start_at, end_at);
+      CREATE INDEX idx_calendar_items_calendar ON calendar_items(calendar_id);
+
+      INSERT INTO calendars (name, color, is_default, section, created_at) VALUES
+        ('Email Calendar', '#1e88e5', 1, 'mine', CAST(strftime('%s','now') AS INTEGER) * 1000),
+        ('Team Events',    '#f57c00', 0, 'mine', CAST(strftime('%s','now') AS INTEGER) * 1000),
+        ('Birthdays',      '#d81b60', 0, 'mine', CAST(strftime('%s','now') AS INTEGER) * 1000);
+    `,
+  },
 ];
 
 export function applyMigrations(db: Db) {

@@ -8,6 +8,7 @@ import { ThreadView } from "./ThreadView";
 import { Compose } from "./Compose";
 import { OfflineBanner } from "./OfflineBanner";
 import { ShortcutsHelp } from "./ShortcutsHelp";
+import { CalendarView } from "./calendar/CalendarView";
 import { useKeyboardShortcuts } from "../lib/shortcuts";
 import { THREAD_LIST_PAGE_SIZE, useAppStore } from "../lib/store";
 import { api } from "../lib/api";
@@ -59,6 +60,7 @@ export function Layout() {
   // the parent (which subscribes to sidebarOpen via a selector) means
   // there's no chance of a stale subscription on the child side.
   const sidebarOpen = useAppStore((s) => s.sidebarOpen);
+  const appView = useAppStore((s) => s.appView);
 
   return (
     <div className="flex h-full">
@@ -67,10 +69,16 @@ export function Layout() {
           column wider than the viewport. */}
       <div className="flex h-full min-w-0 flex-1 flex-col">
         <OfflineBanner />
-        <TopBar />
-        <div className="flex min-h-0 min-w-0 flex-1">
-          {selectedThreadId == null ? <ThreadList /> : <ThreadView />}
-        </div>
+        {appView === "calendar" ? (
+          <CalendarView />
+        ) : (
+          <>
+            <TopBar />
+            <div className="flex min-h-0 min-w-0 flex-1">
+              {selectedThreadId == null ? <ThreadList /> : <ThreadView />}
+            </div>
+          </>
+        )}
       </div>
       <Compose />
       {helpOpen ? <ShortcutsHelp onClose={() => setHelpOpen(false)} /> : null}

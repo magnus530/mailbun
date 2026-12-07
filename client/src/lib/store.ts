@@ -16,6 +16,9 @@ export type Selection =
 
 export type Theme = "dark" | "light";
 
+// Top-level mode: the mail client or the calendar.
+export type AppView = "mail" | "calendar";
+
 // True when the current selection is showing an inbox (top-level or a single
 // account's inbox) — the only place the Primary/Promotions tabs apply.
 export function inboxViewActive(sel: Selection): boolean {
@@ -39,6 +42,7 @@ export const ZOOM_MAX = 3.0;
 export const ZOOM_STEP = 0.1;
 
 interface AppState {
+  appView: AppView;
   selection: Selection;
   selectedThreadId: number | null;
   composing: { open: boolean; replyTo?: number | null };
@@ -49,6 +53,7 @@ interface AppState {
   inboxTab: MessageCategory;
   sidebarOpen: boolean;
   zoom: number;
+  setAppView: (v: AppView) => void;
   setSelection: (s: Selection) => void;
   setInboxTab: (t: MessageCategory) => void;
   selectThread: (id: number | null) => void;
@@ -123,6 +128,7 @@ export function optimisticallyMarkThreadRead(
 }
 
 export const useAppStore = create<AppState>((set) => ({
+  appView: "mail",
   selection: { kind: "folder", role: "inbox" },
   selectedThreadId: null,
   composing: { open: false, replyTo: null },
@@ -134,7 +140,10 @@ export const useAppStore = create<AppState>((set) => ({
   zoom: readSavedZoom(),
   // Reset the sub-tab to Primary when the selection changes, so switching
   // folders never leaves you stranded on a Promotions view of a non-inbox.
-  setSelection: (selection) => set({ selection, selectedThreadId: null, listPage: 0, inboxTab: "primary" }),
+  // Picking any mailbox also leaves the calendar.
+  setSelection: (selection) =>
+    set({ appView: "mail", selection, selectedThreadId: null, listPage: 0, inboxTab: "primary" }),
+  setAppView: (appView) => set({ appView }),
   setInboxTab: (inboxTab) => set({ inboxTab, selectedThreadId: null, listPage: 0 }),
   selectThread: (id) => set({ selectedThreadId: id }),
   setSearchInput: (q) => set({ searchInput: q }),

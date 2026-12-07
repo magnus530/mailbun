@@ -58,6 +58,8 @@
   --fg-subtle: 110 118 138;
   --accent: 96 165 250;
   --accent-hover: 59 130 246;
+  /* Native controls (date/time pickers, selects) match the theme. */
+  color-scheme: dark;
 }
 
 /* Light theme is opt-in via Settings; we don't follow prefers-color-scheme.
@@ -72,6 +74,7 @@
   --fg-subtle: 130 138 154;
   --accent: 37 99 235;
   --accent-hover: 29 78 216;
+  color-scheme: light;
 }
 
 html, body { height: 100%; }

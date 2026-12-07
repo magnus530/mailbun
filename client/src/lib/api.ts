@@ -1,6 +1,11 @@
 import type {
   AccountDto,
+  CalendarDto,
+  CalendarItemDto,
+  CalendarItemInput,
+  CalendarSection,
   ComposeInput,
+  ContactDto,
   FilterDto,
   FolderDto,
   MessageBodyDto,
@@ -92,6 +97,29 @@ export const api = {
 
   // Compose
   send: (input: ComposeInput) => req<{ ok: true; messageId: string }>("POST", "/api/messages/send", input),
+
+  // Contacts (recipient autocomplete)
+  contacts: () => req<ContactDto[]>("GET", "/api/contacts"),
+
+  // Calendar
+  calendars: () => req<CalendarDto[]>("GET", "/api/calendars"),
+  createCalendar: (input: { name: string; color: string; section?: CalendarSection }) =>
+    req<CalendarDto>("POST", "/api/calendars", input),
+  updateCalendar: (id: number, patch: Partial<Pick<CalendarDto, "name" | "color" | "visible" | "isDefault">>) =>
+    req<CalendarDto>("PUT", `/api/calendars/${id}`, patch),
+  deleteCalendar: (id: number) => req("DELETE", `/api/calendars/${id}`),
+  calendarItems: (from: Date, to: Date) =>
+    req<CalendarItemDto[]>(
+      "GET",
+      `/api/calendar/items?${new URLSearchParams({ from: from.toISOString(), to: to.toISOString() })}`,
+    ),
+  searchCalendar: (q: string) =>
+    req<CalendarItemDto[]>("GET", `/api/calendar/search?${new URLSearchParams({ q })}`),
+  createCalendarItem: (input: CalendarItemInput) =>
+    req<CalendarItemDto>("POST", "/api/calendar/items", input),
+  updateCalendarItem: (id: number, patch: Partial<CalendarItemInput>) =>
+    req<CalendarItemDto>("PUT", `/api/calendar/items/${id}`, patch),
+  deleteCalendarItem: (id: number) => req("DELETE", `/api/calendar/items/${id}`),
 
   // Tags
   tags: () => req<TagDto[]>("GET", "/api/tags"),

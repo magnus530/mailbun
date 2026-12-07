@@ -81,6 +81,14 @@ export interface AddressDto {
   address: string;
 }
 
+// Someone the user has previously sent mail to — powers recipient autocomplete.
+export interface ContactDto {
+  address: string;
+  name: string | null;
+  sentCount: number;
+  lastSentAt: string;
+}
+
 export interface MessageSummaryDto {
   id: number;
   accountId: number;
@@ -196,3 +204,64 @@ export type ServerEvent =
   | { type: "thread:update"; threadId: number }
   | { type: "thread:delete"; threadId: number }
   | { type: "folder:update"; folderId: number };
+
+// ---------------------------------------------------------------------------
+// Calendar
+// ---------------------------------------------------------------------------
+
+export type CalendarSection = "mine" | "other";
+
+export interface CalendarDto {
+  id: number;
+  name: string;
+  color: string;
+  isDefault: boolean;
+  visible: boolean;
+  section: CalendarSection;
+}
+
+export type CalendarItemKind = "event" | "task" | "appointment";
+export type Recurrence = "none" | "daily" | "weekly" | "monthly" | "yearly";
+
+/**
+ * One occurrence of a calendar item. Non-repeating items have exactly one
+ * occurrence; repeating ones are expanded server-side for the requested
+ * range, each sharing the series `id` but with its own `start`/`end`.
+ * `seriesStart`/`seriesEnd` are the first occurrence — what the editor edits.
+ */
+export interface CalendarItemDto {
+  id: number;
+  instanceKey: string;
+  calendarId: number;
+  kind: CalendarItemKind;
+  title: string;
+  description: string;
+  location: string;
+  /** Appointments: who it's with, as a comma-separated address list. */
+  attendees: string;
+  start: string;
+  end: string;
+  seriesStart: string;
+  seriesEnd: string;
+  /** All-day items span local midnights; `end` is exclusive. */
+  allDay: boolean;
+  completed: boolean;
+  recurrence: Recurrence;
+  /** Per-item colour override; null = use the calendar's colour. */
+  color: string | null;
+}
+
+export interface CalendarItemInput {
+  calendarId: number;
+  kind: CalendarItemKind;
+  title: string;
+  description?: string;
+  location?: string;
+  attendees?: string;
+  start: string;
+  end: string;
+  allDay?: boolean;
+  completed?: boolean;
+  recurrence?: Recurrence;
+  color?: string | null;
+}

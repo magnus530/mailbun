@@ -6,6 +6,8 @@ import { accountsRepo } from "../db/accounts.js";
 import { foldersRepo } from "../db/folders.js";
 import { messagesRepo, threadsRepo } from "../db/threads.js";
 import { tagsRepo } from "../db/tags.js";
+import { contactsRepo } from "../db/contacts.js";
+import { calendarRepo, CalendarValidationError } from "../db/calendar.js";
 import { filtersRepo } from "../db/filters.js";
 import { db } from "../db/index.js";
 import { syncManager } from "../sync/manager.js";
@@ -209,6 +211,74 @@ export async function registerRoutes(app: FastifyInstance) {
       }
       return reply.code(500).send({ error: err?.message ?? String(err) });
     }
+  });
+
+  // Contacts — people the user has emailed before, ranked for autocomplete.
+  app.get("/api/contacts", async () => contactsRepo.list());
+
+  // Calendar
+  const calErr = (reply: any, err: unknown) => {
+    if (err instanceof CalendarValidationError) return reply.code(400).send({ error: err.message });
+    throw err;
+  };
+  app.get("/api/calendars", async () => calendarRepo.listCalendars());
+  app.post("/api/calendars", async (req, reply) => {
+    try {
+      return calendarRepo.createCalendar((req.body ?? {}) as any);
+    } catch (err) {
+      return calErr(reply, err);
+    }
+  });
+  app.put<{ Params: { id: string } }>("/api/calendars/:id", async (req, reply) => {
+    try {
+      const out = calendarRepo.updateCalendar(Number(req.params.id), (req.body ?? {}) as any);
+      if (!out) return reply.code(404).send({ error: "calendar not found" });
+      return out;
+    } catch (err) {
+      return calErr(reply, err);
+    }
+  });
+  app.delete<{ Params: { id: string } }>("/api/calendars/:id", async (req, reply) => {
+    try {
+      calendarRepo.deleteCalendar(Number(req.params.id));
+      return { ok: true };
+    } catch (err) {
+      return calErr(reply, err);
+    }
+  });
+  app.get<{ Querystring: { from?: string; to?: string } }>("/api/calendar/items", async (req, reply) => {
+    const from = new Date(req.query.from ?? "").getTime();
+    const to = new Date(req.query.to ?? "").getTime();
+    if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) {
+      return reply.code(400).send({ error: "from and to (ISO dates, from < to) required" });
+    }
+    // Year view is the widest range the UI asks for; cap well above it.
+    if (to - from > 400 * 86_400_000) return reply.code(400).send({ error: "range too large" });
+    return calendarRepo.listItems(from, to);
+  });
+  app.get<{ Querystring: { q?: string } }>("/api/calendar/search", async (req) => {
+    const q = (req.query.q ?? "").trim();
+    return q ? calendarRepo.search(q) : [];
+  });
+  app.post("/api/calendar/items", async (req, reply) => {
+    try {
+      return calendarRepo.createItem(req.body as any);
+    } catch (err) {
+      return calErr(reply, err);
+    }
+  });
+  app.put<{ Params: { id: string } }>("/api/calendar/items/:id", async (req, reply) => {
+    try {
+      const out = calendarRepo.updateItem(Number(req.params.id), (req.body ?? {}) as any);
+      if (!out) return reply.code(404).send({ error: "item not found" });
+      return out;
+    } catch (err) {
+      return calErr(reply, err);
+    }
+  });
+  app.delete<{ Params: { id: string } }>("/api/calendar/items/:id", async (req) => {
+    calendarRepo.deleteItem(Number(req.params.id));
+    return { ok: true };
   });
 
   // Tags

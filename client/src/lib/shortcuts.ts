@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ThreadDto } from "@mailclient/shared";
 import { useAppStore } from "./store";
+import { useCalendarStore } from "./calendar";
 import { api } from "./api";
 import { parseSearch } from "./search-parser";
 
@@ -24,11 +25,16 @@ export const SHORTCUTS: Shortcut[] = [
   { keys: "g d", description: "Go to Drafts", group: "Jump" },
   { keys: "g t", description: "Go to Trash", group: "Jump" },
   { keys: "g a", description: "Go to All mail", group: "Jump" },
+  { keys: "g c", description: "Go to Calendar", group: "Jump" },
   { keys: "c", description: "Compose new message", group: "Action" },
   { keys: "r", description: "Reply", group: "Action" },
   { keys: "s", description: "Star / unstar", group: "Action" },
   { keys: "u", description: "Mark unread", group: "Action" },
   { keys: "#", description: "Delete thread", group: "Action" },
+  { keys: "c", description: "Create event", group: "Calendar" },
+  { keys: "t", description: "Go to today", group: "Calendar" },
+  { keys: "j / k", description: "Next / previous period", group: "Calendar" },
+  { keys: "d w m y", description: "Day / week / month / year view", group: "Calendar" },
   { keys: "?", description: "Show this help", group: "Help" },
 ];
 
@@ -75,6 +81,7 @@ export function useKeyboardShortcuts({ qc, threads, showHelp }: Deps) {
           d: () => state.setSelection({ kind: "folder", role: "drafts" }),
           t: () => state.setSelection({ kind: "folder", role: "trash" }),
           a: () => state.setSelection({ kind: "search", query: "" }),
+          c: () => state.setAppView("calendar"),
         };
         const fn = map[e.key.toLowerCase()];
         if (fn) {
@@ -83,6 +90,36 @@ export function useKeyboardShortcuts({ qc, threads, showHelp }: Deps) {
         }
         setChord(null);
         return;
+      }
+
+      if (state.appView === "calendar") {
+        const cal = useCalendarStore.getState();
+        // The item editor is a modal; leave its keys alone.
+        if (cal.editor) return;
+        const calKeys: Record<string, () => void> = {
+          c: () => cal.openNew(),
+          t: () => cal.goToday(),
+          j: () => cal.step(1),
+          n: () => cal.step(1),
+          k: () => cal.step(-1),
+          p: () => cal.step(-1),
+          d: () => cal.setView("day"),
+          w: () => cal.setView("week"),
+          m: () => cal.setView("month"),
+          y: () => cal.setView("year"),
+        };
+        const fn = calKeys[e.key];
+        if (fn) {
+          e.preventDefault();
+          fn();
+          return;
+        }
+        // Mail-only keys (thread nav/actions) don't apply here.
+        if (!["g", "/", "?", "Escape"].includes(e.key)) return;
+        if (e.key === "Escape") {
+          if (state.composing.open) state.closeCompose();
+          return;
+        }
       }
 
       switch (e.key) {
