@@ -78,8 +78,10 @@
   color-scheme: dark;
 }
 
-/* Light theme is opt-in via Settings; we don't follow prefers-color-scheme.
-   Default is always dark so first-time users get a consistent look. */
+/* Light is the default theme: main.tsx adds .theme-light before first paint
+   unless the user picked dark in Settings. We don't follow
+   prefers-color-scheme, so first-time users get a consistent look. The
+   :root values below are the dark palette. */
 :root.theme-light {
   --bg: 255 255 255;
   --bg-subtle: 247 248 250;

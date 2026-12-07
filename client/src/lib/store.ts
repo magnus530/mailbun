@@ -73,9 +73,9 @@ const SIDEBAR_KEY = "mailclient.sidebarOpen";
 const ZOOM_KEY = "mailbun.zoom";
 
 function readSavedTheme(): Theme {
-  if (typeof window === "undefined") return "dark";
+  if (typeof window === "undefined") return "light";
   const v = window.localStorage.getItem(THEME_KEY);
-  return v === "light" ? "light" : "dark";
+  return v === "dark" ? "dark" : "light";
 }
 
 function readSavedSidebarOpen(): boolean {

@@ -83,7 +83,7 @@ function createWindow() {
     height: 860,
     minWidth: 940,
     minHeight: 600,
-    backgroundColor: "#0b0e14",
+    backgroundColor: "#ffffff", // light is the default theme
     show: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),

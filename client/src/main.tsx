@@ -4,9 +4,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App";
 import "./index.css";
 
-// Apply persisted theme before the first paint so we don't flash from dark
-// → light during boot. Key is shared with useAppStore.setTheme.
-if (localStorage.getItem("mailclient.theme") === "light") {
+// Apply the theme before the first paint so boot doesn't flash the wrong
+// palette. Light is the default; dark only when the user picked it. Key is
+// shared with useAppStore.setTheme.
+if (localStorage.getItem("mailclient.theme") !== "dark") {
   document.documentElement.classList.add("theme-light");
 }
 
