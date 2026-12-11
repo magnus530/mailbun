@@ -8,6 +8,7 @@ import { recomputeThread } from "./threading.js";
 import { updateFolderCounts } from "./persist.js";
 import { emit } from "./events.js";
 import { syncManager } from "./manager.js";
+import { holdRemovals } from "./pending-removals.js";
 
 interface ImapFlagMutation {
   kind: "flags";
@@ -41,11 +42,12 @@ type ImapTask = ImapFlagMutation | ImapMoveMutation | ImapExpungeMutation;
 // even though `connect`+TLS+LOGIN takes ~1-2s on Gmail.
 const queues = new Map<number, Promise<void>>();
 
-function enqueue(accountId: number, task: ImapTask) {
+// `onSettled` runs once the task has finished, whether it succeeded or not.
+function enqueue(accountId: number, task: ImapTask, onSettled?: () => void) {
   const prev = queues.get(accountId) ?? Promise.resolve();
   const next = prev.then(() => runTask(task)).catch(() => {
     // Swallow — best-effort. Next sync pass reconciles any divergence.
-  });
+  }).finally(() => onSettled?.());
   queues.set(accountId, next);
 }
 
@@ -226,6 +228,9 @@ export const mutations = {
       if (!target) continue;
       if (sourceFolder.id === target.id) continue;
 
+      // Hold the UIDs so a sync running before the MOVE lands doesn't
+      // download them back into the source folder.
+      const release = holdRemovals(folderId, g.uids);
       const threadIds = dropMessagesLocally(g.localIds);
       for (const tid of threadIds) {
         recomputeThread(tid);
@@ -240,7 +245,7 @@ export const mutations = {
         sourcePath: sourceFolder.path,
         targetPath: target.path,
         uids: g.uids,
-      });
+      }, release);
     }
   },
 
@@ -257,6 +262,7 @@ export const mutations = {
         .find((f) => f.role === "trash");
       const moveToTrash = !!trash && trash.id !== folder.id;
 
+      const release = holdRemovals(folderId, g.uids);
       const threadIds = dropMessagesLocally(g.localIds);
       for (const tid of threadIds) {
         recomputeThread(tid);
@@ -272,14 +278,14 @@ export const mutations = {
           sourcePath: folder.path,
           targetPath: trash!.path,
           uids: g.uids,
-        });
+        }, release);
       } else {
         enqueue(g.accountId, {
           kind: "expunge",
           accountId: g.accountId,
           folderPath: folder.path,
           uids: g.uids,
-        });
+        }, release);
       }
     }
   },

@@ -58,22 +58,21 @@ export const foldersRepo = {
   setUidvalidity(folderId: number, uidvalidity: number) {
     db.prepare("UPDATE folders SET uidvalidity = ? WHERE id = ?").run(uidvalidity, folderId);
   },
-  setUidnext(folderId: number, uidnext: number) {
+  // null forgets the sync position, so the next sync starts over from the
+  // initial window (used after a UIDVALIDITY reset).
+  setUidnext(folderId: number, uidnext: number | null) {
     db.prepare("UPDATE folders SET uidnext = ? WHERE id = ?").run(uidnext, folderId);
   },
   getRow(folderId: number): FolderRow | null {
     const row = db.prepare("SELECT * FROM folders WHERE id = ?").get(folderId) as FolderRow | undefined;
     return row ?? null;
   },
-  deleteFolderUidsNotIn(folderId: number, presentUids: number[]) {
-    if (presentUids.length === 0) {
-      // Folder is empty server-side — drop everything we have for it.
-      db.prepare("DELETE FROM messages WHERE folder_id = ?").run(folderId);
-      return [];
-    }
-    // Find local UIDs not in the present set and return them so caller can clean up.
-    const local = db.prepare("SELECT uid FROM messages WHERE folder_id = ?").all(folderId) as { uid: number }[];
-    const set = new Set(presentUids);
-    return local.filter((r) => !set.has(r.uid)).map((r) => r.uid);
+  // Server UIDs we hold locally for a folder. Excludes the negative sentinel
+  // UIDs send.ts gives freshly sent messages before the server copy syncs.
+  localUids(folderId: number): number[] {
+    const rows = db
+      .prepare("SELECT uid FROM messages WHERE folder_id = ? AND uid > 0")
+      .all(folderId) as { uid: number }[];
+    return rows.map((r) => r.uid);
   },
 };

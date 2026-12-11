@@ -5,9 +5,16 @@ import { foldersRepo } from "../db/folders.js";
 import { createImap, listFolders, withMailbox } from "./imap.js";
 import { imapConfigForAccount } from "./auth.js";
 import { persistMessage, removeMessageByUid, updateFolderCounts } from "./persist.js";
+import { heldRemovals } from "./pending-removals.js";
 import { emit } from "./events.js";
 
 const INITIAL_FETCH_LIMIT_PER_FOLDER = 200;
+// A message that fails to download or parse this many times in a row is
+// given up on (until the app restarts), so one broken message can't stall
+// its folder forever.
+const MAX_FETCH_ATTEMPTS = 3;
+
+type FolderSyncResult = "complete" | "connection-lost";
 
 export interface AccountSyncDeps {
   log: FastifyBaseLogger;
@@ -18,6 +25,8 @@ export class AccountSync {
   private connecting: Promise<void> | null = null;
   private syncing = false;
   private idleStop: (() => void) | null = null;
+  // `${folderId}:${uid}` -> consecutive failed download attempts.
+  private fetchFailures = new Map<string, number>();
 
   constructor(public readonly accountId: number, private deps: AccountSyncDeps) {}
 
@@ -63,8 +72,7 @@ export class AccountSync {
     this.syncing = true;
     emit({ type: "sync:start", accountId: this.accountId });
     try {
-      const client = await this.connect();
-      const remoteFolders = await listFolders(client);
+      const remoteFolders = await listFolders(await this.connect());
 
       // Persist folder list (preserves uidvalidity etc.)
       for (const f of remoteFolders) {
@@ -81,9 +89,8 @@ export class AccountSync {
       const ordered = [...remoteFolders].sort((a, b) => priority(a.role) - priority(b.role));
       for (const f of ordered) {
         if (f.flags.has("\\Noselect")) continue;
-        await this.syncFolder(client, f.path).catch((err) => {
-          this.log.error({ err, folder: f.path }, "folder sync failed");
-        });
+        // A full sync also re-scans for UIDs missed by earlier passes.
+        await this.syncFolderWithReconnect(f.path, true);
       }
 
       accountsRepo.updateSyncedAt(this.accountId, Date.now());
@@ -113,99 +120,186 @@ export class AccountSync {
       await this.syncAll();
       return;
     }
-    try {
-      const client = await this.connect();
-      await this.syncFolder(client, inbox.path);
-    } catch (err: any) {
-      this.log.error({ err }, "inbox sync failed");
+    await this.syncFolderWithReconnect(inbox.path, false);
+  }
+
+  // Sync one folder. If the connection drops partway (Outlook closes IMAP
+  // sessions when the OAuth token expires and throttles big downloads),
+  // reconnect and pick up where it stopped, once. Anything still missing
+  // after that is retried on the next sync, because uidnext only moves past
+  // messages that were actually stored.
+  private async syncFolderWithReconnect(path: string, fillGaps: boolean): Promise<void> {
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      try {
+        const result = await this.syncFolder(await this.connect(), path, fillGaps);
+        if (result === "complete") return;
+        this.log.warn({ folder: path, attempt }, "connection lost mid-folder, reconnecting");
+      } catch (err) {
+        this.log.error({ err, folder: path }, "folder sync failed");
+        return;
+      }
     }
   }
 
-  private async syncFolder(client: ImapFlow, path: string): Promise<void> {
+  // Download messages from `path` we don't have yet.
+  //
+  // Normally that means UIDs from the folder's saved uidnext onward. With
+  // fillGaps (full syncs), the scan also starts from the lowest UID stored
+  // locally, so messages an earlier pass skipped are downloaded too.
+  //
+  // uidnext is only moved past messages that were stored (or given up on
+  // after MAX_FETCH_ATTEMPTS). A failed download is retried next time
+  // instead of being skipped for good.
+  private async syncFolder(client: ImapFlow, path: string, fillGaps: boolean): Promise<FolderSyncResult> {
     const localRow = foldersRepo
       .listForAccount(this.accountId)
       .find((f) => f.path === path);
-    if (!localRow) return;
+    if (!localRow) return "complete";
     const folderId = localRow.id;
 
-    await withMailbox(client, path, async () => {
+    return withMailbox(client, path, async (): Promise<FolderSyncResult> => {
       const status = client.mailbox;
-      if (!status || typeof status === "boolean") return;
+      if (!status || typeof status === "boolean") return "complete";
 
       const uidvalidity = Number(status.uidValidity);
       const uidnext = Number(status.uidNext);
 
       const persisted = foldersRepo.getRow(folderId);
-      if (!persisted) return;
+      if (!persisted) return "complete";
+      let savedUidnext = persisted.uidnext;
 
-      // UIDVALIDITY changed — discard everything for this folder and refetch.
+      // UIDVALIDITY changed: every UID we hold now means something else.
+      // Drop the folder's messages and its sync position, then start over.
       if (persisted.uidvalidity && persisted.uidvalidity !== uidvalidity) {
         this.log.warn({ folder: path, was: persisted.uidvalidity, now: uidvalidity }, "UIDVALIDITY changed, resyncing");
-        // Re-fetch all by clearing local state for this folder.
-        const localUids = foldersRepo.deleteFolderUidsNotIn(folderId, []);
-        for (const uid of localUids) removeMessageByUid(this.accountId, folderId, uid);
+        for (const uid of foldersRepo.localUids(folderId)) {
+          removeMessageByUid(this.accountId, folderId, uid);
+        }
+        foldersRepo.setUidnext(folderId, null);
+        savedUidnext = null;
+        this.clearFailures(folderId);
       }
       foldersRepo.setUidvalidity(folderId, uidvalidity);
 
-      // 1) Determine UIDs to fetch (new ones since last uidnext).
-      const fromUid = persisted.uidnext ?? Math.max(1, uidnext - INITIAL_FETCH_LIMIT_PER_FOLDER);
-      const range = `${fromUid}:*`;
-
-      let count = 0;
-      let total = 0;
-      const toFetch: number[] = [];
-      try {
-        for await (const msg of client.fetch(range, { uid: true }, { uid: true })) {
-          toFetch.push(Number(msg.uid));
-        }
-      } catch (err: any) {
-        // Empty mailbox or invalid range — ignore.
-        if (!/empty/i.test(err?.message ?? "")) throw err;
-      }
-      total = toFetch.length;
-      if (total === 0) {
-        foldersRepo.setUidnext(folderId, uidnext);
+      const finish = (next: number): FolderSyncResult => {
+        foldersRepo.setUidnext(folderId, next);
         updateFolderCounts(folderId);
         emit({ type: "folder:update", folderId });
-        return;
+        return "complete";
+      };
+
+      if (Number(status.exists ?? 0) === 0) return finish(uidnext);
+
+      // 1) Work out which server UIDs we're missing.
+      const local = new Set(foldersRepo.localUids(folderId));
+      let fromUid = savedUidnext ?? Math.max(1, uidnext - INITIAL_FETCH_LIMIT_PER_FOLDER);
+      if (fillGaps && local.size > 0) {
+        let lowest = fromUid;
+        for (const uid of local) if (uid < lowest) lowest = uid;
+        fromUid = lowest;
+      }
+      const found = await client.search({ uid: `${fromUid}:*` }, { uid: true });
+      const held = heldRemovals(folderId);
+      // `N:*` matches the highest UID even when it's below N; drop that.
+      const toFetch = (found || [])
+        .filter((uid) => uid >= fromUid && !local.has(uid) && !held.has(uid) && !this.gaveUp(folderId, uid))
+        .sort((a, b) => a - b);
+
+      if (toFetch.length === 0) return finish(uidnext);
+      if (fillGaps && savedUidnext && toFetch[0] < savedUidnext) {
+        this.log.info(
+          { folder: path, missing: toFetch.filter((u) => u < savedUidnext!).length },
+          "re-fetching messages missed by an earlier sync",
+        );
       }
 
+      // 2) Download them oldest-first, remembering the first one that failed.
+      let firstFailed: number | null = null;
+      let done = 0;
       for (const uid of toFetch) {
+        if (!client.usable) {
+          firstFailed ??= uid;
+          return this.stopEarly(folderId, firstFailed, savedUidnext);
+        }
         try {
           const msg = await client.fetchOne(
             String(uid),
             { uid: true, flags: true, internalDate: true, size: true, source: true },
             { uid: true },
           );
-          if (!msg || !msg.source) continue;
-          await persistMessage({
-            accountId: this.accountId,
-            folderId,
-            uid: Number(msg.uid),
-            flags: Array.from(msg.flags ?? []) as string[],
-            internalDate: msg.internalDate ? new Date(msg.internalDate).getTime() : Date.now(),
-            size: Number(msg.size ?? 0),
-            source: msg.source as Buffer,
-          });
+          // No message: expunged on the server since the search. Nothing to do.
+          if (msg && msg.source) {
+            await persistMessage({
+              accountId: this.accountId,
+              folderId,
+              uid: Number(msg.uid),
+              flags: Array.from(msg.flags ?? []) as string[],
+              internalDate: msg.internalDate ? new Date(msg.internalDate).getTime() : Date.now(),
+              size: Number(msg.size ?? 0),
+              source: msg.source as Buffer,
+            });
+          }
+          this.fetchFailures.delete(`${folderId}:${uid}`);
         } catch (err) {
-          this.log.warn({ err, uid }, "failed to fetch/parse message");
+          if (!client.usable) {
+            // The connection died: this message isn't broken, the link is.
+            firstFailed ??= uid;
+            return this.stopEarly(folderId, firstFailed, savedUidnext);
+          }
+          const attempts = this.noteFailure(folderId, uid);
+          if (attempts < MAX_FETCH_ATTEMPTS) {
+            this.log.warn({ err, uid, folder: path, attempts }, "failed to fetch/parse message, will retry");
+            firstFailed ??= uid;
+          } else {
+            this.log.error({ err, uid, folder: path, attempts }, "giving up on message after repeated failures");
+          }
         }
-        count++;
-        if (count % 25 === 0 || count === total) {
+        done++;
+        if (done % 25 === 0 || done === toFetch.length) {
           emit({
             type: "sync:progress",
             accountId: this.accountId,
             folder: path,
-            done: count,
-            total,
+            done,
+            total: toFetch.length,
           });
         }
       }
 
-      foldersRepo.setUidnext(folderId, uidnext);
-      updateFolderCounts(folderId);
-      emit({ type: "folder:update", folderId });
+      // 3) Move the sync position past everything we now have, but not past
+      // a message that failed and should be retried.
+      return finish(firstFailed ?? uidnext);
     });
+  }
+
+  // Connection lost mid-folder: save progress so the retry resumes at the
+  // first message we didn't get, and tell the caller to reconnect.
+  private stopEarly(folderId: number, resumeAt: number, savedUidnext: number | null): FolderSyncResult {
+    // Never move the position forward past a message we don't have, and
+    // never backward past what was already confirmed.
+    if (savedUidnext == null || resumeAt > savedUidnext) {
+      foldersRepo.setUidnext(folderId, resumeAt);
+    }
+    updateFolderCounts(folderId);
+    emit({ type: "folder:update", folderId });
+    return "connection-lost";
+  }
+
+  private noteFailure(folderId: number, uid: number): number {
+    const key = `${folderId}:${uid}`;
+    const n = (this.fetchFailures.get(key) ?? 0) + 1;
+    this.fetchFailures.set(key, n);
+    return n;
+  }
+
+  private gaveUp(folderId: number, uid: number): boolean {
+    return (this.fetchFailures.get(`${folderId}:${uid}`) ?? 0) >= MAX_FETCH_ATTEMPTS;
+  }
+
+  private clearFailures(folderId: number) {
+    for (const key of this.fetchFailures.keys()) {
+      if (key.startsWith(`${folderId}:`)) this.fetchFailures.delete(key);
+    }
   }
 
   async disconnect(): Promise<void> {

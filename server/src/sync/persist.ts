@@ -103,11 +103,14 @@ export async function persistMessage(input: PersistInput): Promise<number | null
   // server's copy of the same message we want to *update* that row with
   // the real uid + flags, not insert a duplicate. Scoped to the same
   // account+folder so unrelated Gmail-mirrored copies (different folders,
-  // same Message-ID) don't accidentally collapse into one row.
+  // same Message-ID) don't accidentally collapse into one row. Only those
+  // sentinel rows (uid < 0) can be claimed: two real server messages that
+  // share a Message-ID are separate copies, and merging them would make the
+  // second one vanish.
   if (messageId) {
     const local = db
       .prepare(
-        "SELECT id, thread_id FROM messages WHERE account_id = ? AND folder_id = ? AND message_id = ? LIMIT 1",
+        "SELECT id, thread_id FROM messages WHERE account_id = ? AND folder_id = ? AND message_id = ? AND uid < 0 LIMIT 1",
       )
       .get(input.accountId, input.folderId, messageId) as
         | { id: number; thread_id: number }
@@ -137,72 +140,102 @@ export async function persistMessage(input: PersistInput): Promise<number | null
   const hasAttachments = (parsed.attachments?.length ?? 0) > 0;
   const category = categorizeMessage(parsed, fromAddrs);
 
-  const threadId = resolveThreadId({
-    accountId: input.accountId,
-    messageId,
-    inReplyTo,
-    references,
-    subject,
-    date,
-    fromAddrs,
-    preview,
-    hasAttachments,
-    unread,
-    starred,
-  });
-
-  const msgIdRowId = insertMessage.run({
-    account_id: input.accountId,
-    folder_id: input.folderId,
-    thread_id: threadId,
-    uid: input.uid,
-    message_id: messageId,
-    in_reply_to: inReplyTo,
-    references_json: JSON.stringify(references),
-    subject,
-    from_json: JSON.stringify(fromAddrs),
-    to_json: JSON.stringify(toAddrs),
-    cc_json: JSON.stringify(ccAddrs),
-    bcc_json: JSON.stringify(bccAddrs),
-    date,
-    flags_json: JSON.stringify(input.flags),
-    unread: unread ? 1 : 0,
-    starred: starred ? 1 : 0,
-    size: input.size,
-    preview,
-    body_text: parsed.text ?? null,
-    body_html: parsed.html || null,
-    has_attachments: hasAttachments ? 1 : 0,
-    category,
-  }).lastInsertRowid as number;
-
-  ftsInsert.run(
-    msgIdRowId,
-    subject,
-    parsed.text ?? "",
-    fromAddrs.map((a) => `${a.name ?? ""} ${a.address}`).join(" "),
-    [...toAddrs, ...ccAddrs].map((a) => `${a.name ?? ""} ${a.address}`).join(" "),
-  );
-
+  // Write attachment files first. If that fails, nothing has reached the
+  // database and the message is retried on the next sync.
+  const attachments: { filename: string; contentType: string; size: number; contentId: string | null; storagePath: string }[] = [];
   for (const att of parsed.attachments ?? []) {
     const filename = att.filename || "attachment";
     const hash = createHash("sha1").update(att.content).digest("hex");
-    const storagePath = join(paths.attachmentsDir, `${hash}-${filename}`);
+    const storagePath = join(paths.attachmentsDir, `${hash}-${safeFileName(filename)}`);
     await writeFile(storagePath, att.content);
-    insertAttachment.run(
-      msgIdRowId,
+    attachments.push({
       filename,
-      att.contentType || "application/octet-stream",
-      att.size || att.content.length,
-      att.contentId ?? null,
+      contentType: att.contentType || "application/octet-stream",
+      size: att.size || att.content.length,
+      contentId: att.contentId ?? null,
       storagePath,
-    );
+    });
   }
 
-  applyFiltersToMessage(msgIdRowId);
-  recomputeThread(threadId);
+  // All database writes in one transaction, so a failure can't leave a
+  // half-stored message that later syncs treat as already downloaded.
+  const { rowId, threadId } = db.transaction(() => {
+    const threadId = resolveThreadId({
+      accountId: input.accountId,
+      messageId,
+      inReplyTo,
+      references,
+      subject,
+      date,
+      fromAddrs,
+      preview,
+      hasAttachments,
+      unread,
+      starred,
+    });
+
+    const rowId = insertMessage.run({
+      account_id: input.accountId,
+      folder_id: input.folderId,
+      thread_id: threadId,
+      uid: input.uid,
+      message_id: messageId,
+      in_reply_to: inReplyTo,
+      references_json: JSON.stringify(references),
+      subject,
+      from_json: JSON.stringify(fromAddrs),
+      to_json: JSON.stringify(toAddrs),
+      cc_json: JSON.stringify(ccAddrs),
+      bcc_json: JSON.stringify(bccAddrs),
+      date,
+      flags_json: JSON.stringify(input.flags),
+      unread: unread ? 1 : 0,
+      starred: starred ? 1 : 0,
+      size: input.size,
+      preview,
+      body_text: parsed.text ?? null,
+      body_html: parsed.html || null,
+      has_attachments: hasAttachments ? 1 : 0,
+      category,
+    }).lastInsertRowid as number;
+
+    ftsInsert.run(
+      rowId,
+      subject,
+      parsed.text ?? "",
+      fromAddrs.map((a) => `${a.name ?? ""} ${a.address}`).join(" "),
+      [...toAddrs, ...ccAddrs].map((a) => `${a.name ?? ""} ${a.address}`).join(" "),
+    );
+
+    for (const a of attachments) {
+      insertAttachment.run(rowId, a.filename, a.contentType, a.size, a.contentId, a.storagePath);
+    }
+
+    applyFiltersToMessage(rowId);
+    recomputeThread(threadId);
+    return { rowId, threadId };
+  })();
+
   emit({ type: "thread:update", threadId });
-  return msgIdRowId;
+  return rowId;
+}
+
+// Attachment names come from the sender. Strip path separators and other
+// characters a filesystem may reject, and cap the length (most filesystems
+// allow 255 bytes per name, and the hash prefix takes 41).
+function safeFileName(name: string): string {
+  const cleaned = name
+    .replace(/[\/\\:*?"<>|\x00-\x1f]/g, "_")
+    .replace(/^\.+/, "_")
+    .trim();
+  const base = cleaned || "attachment";
+  const buf = Buffer.from(base, "utf8");
+  if (buf.length <= 180) return base;
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 && base.length - dot <= 16 ? base.slice(dot) : "";
+  let stem = base.slice(0, dot > 0 && ext ? dot : base.length);
+  while (Buffer.byteLength(stem + ext, "utf8") > 180) stem = stem.slice(0, -1);
+  return stem + ext;
 }
 
 export function removeMessageByUid(accountId: number, folderId: number, uid: number) {
