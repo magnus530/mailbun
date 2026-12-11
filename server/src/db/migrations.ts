@@ -1,6 +1,10 @@
 import type { Database as Db } from "better-sqlite3";
+import type { AddressDto } from "@mailclient/shared";
+import { categorize } from "../sync/categorize.js";
 
-const migrations: { id: number; sql: string }[] = [
+// A migration is SQL, a function for changes SQL can't express, or both
+// (SQL runs first). Each runs once, inside a transaction.
+const migrations: { id: number; sql?: string; run?: (db: Db) => void }[] = [
   {
     id: 1,
     sql: `
@@ -264,6 +268,50 @@ const migrations: { id: number; sql: string }[] = [
       ALTER TABLE accounts ADD COLUMN needs_reauth INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // Re-score every stored message with the current categorizer, which
+    // reads the stored sender, subject and body (raw headers aren't kept).
+    // Earlier versions missed most marketing mail (retailers sending from
+    // addresses like rei_email@email.rei.com) while filing security alerts
+    // and LinkedIn messages as Promotions. Read in pages by id: a
+    // better-sqlite3 connection can't run the UPDATE while a SELECT
+    // iterator is still open.
+    id: 8,
+    run: (db) => {
+      const page = db.prepare(
+        "SELECT id, from_json, subject, body_html, body_text, category FROM messages WHERE id > ? ORDER BY id LIMIT 500",
+      );
+      const setCategory = db.prepare("UPDATE messages SET category = ? WHERE id = ?");
+      let lastId = 0;
+      for (;;) {
+        const rows = page.all(lastId) as {
+          id: number;
+          from_json: string;
+          subject: string | null;
+          body_html: string | null;
+          body_text: string | null;
+          category: string;
+        }[];
+        if (rows.length === 0) break;
+        for (const r of rows) {
+          let from: AddressDto[] = [];
+          try {
+            const v = JSON.parse(r.from_json);
+            if (Array.isArray(v)) from = v;
+          } catch { /* treat as no sender */ }
+          const category = categorize({
+            from,
+            subject: r.subject ?? "",
+            html: r.body_html,
+            text: r.body_text,
+            headers: null,
+          });
+          if (category !== r.category) setCategory.run(category, r.id);
+        }
+        lastId = rows[rows.length - 1].id;
+      }
+    },
+  },
 ];
 
 export function applyMigrations(db: Db) {
@@ -282,7 +330,8 @@ export function applyMigrations(db: Db) {
   for (const m of migrations) {
     if (applied.has(m.id)) continue;
     db.transaction(() => {
-      db.exec(m.sql);
+      if (m.sql) db.exec(m.sql);
+      m.run?.(db);
       insert.run(m.id, Date.now());
     })();
   }
